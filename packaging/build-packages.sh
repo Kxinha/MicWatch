@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Builds every package into dist/:  .rpm (Fedora), .deb (Debian/Ubuntu),
-# .pkg.tar.zst (Arch) and an .AppImage (thin: uses the system python3+PySide6).
+# .pkg.tar.zst (Arch) and an .AppImage (self-contained).
+# The tray is the C daemon (src/, x86_64 without libc); the settings window
+# is the Python package micwatch/, started by the daemon as micwatch-settings.
 set -euo pipefail
 
 NAME=micwatch-kde
 BIN=micwatch
-VERSION=1.4.1
+VERSION=2.0.0
 RELEASE=1
 MAINT="Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com>"
-URL="https://github.com/gabrielmf1998/MicWatch-KDE"
+URL="https://github.com/Kxinha/MicWatch-KDE"
 SUMMARY="Microphone in-use tray indicator with a user-defined threshold"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,12 +21,20 @@ say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
 rm -rf "$DIST"; mkdir -p "$DIST"
 
+say "daemon"
+make -C "$ROOT" -s -B
+grep -q "micwatch $VERSION" <("$ROOT/build/micwatch" --version) \
+    || { echo "src/micwatch.c MW_VERSION is not $VERSION" >&2; exit 1; }
+grep -q "\"$VERSION\"" "$ROOT/micwatch/__init__.py" \
+    || { echo "micwatch/__init__.py is not $VERSION" >&2; exit 1; }
+
 # Lay the install tree the same way every package does.
 stage_tree() {
     local d="$1"
     install -d "$d/usr/share/$NAME/micwatch"
     install -m 0644 "$ROOT"/micwatch/*.py            "$d/usr/share/$NAME/micwatch/"
-    install -Dm 0755 "$ROOT/packaging/$BIN"          "$d/usr/bin/$BIN"
+    install -Dm 0755 "$ROOT/build/$BIN"              "$d/usr/bin/$BIN"
+    install -Dm 0755 "$ROOT/packaging/$BIN-settings" "$d/usr/bin/$BIN-settings"
     install -Dm 0644 "$ROOT/packaging/$BIN.desktop"  "$d/usr/share/applications/$BIN.desktop"
     for s in 48 64 128 256 512; do
         install -Dm 0644 "$ROOT/assets/$BIN-${s}.png" \
@@ -39,7 +49,7 @@ stage_tree() {
 # ── source tarball (for the RPM) ────────────────────────────
 say "source tarball"
 SRCDIR="$WORK/$NAME-$VERSION"; mkdir -p "$SRCDIR"
-cp -r "$ROOT"/{micwatch,assets,packaging,docs,LICENSE,README.md,install.sh,install-online.sh} "$SRCDIR/"
+cp -r "$ROOT"/{micwatch,src,tests,Makefile,assets,packaging,docs,LICENSE,README.md,install.sh,install-online.sh} "$SRCDIR/"
 rm -rf "$SRCDIR/micwatch/__pycache__" "$SRCDIR/packaging/build-packages.sh" "$SRCDIR/assets/gen_icons.py"
 tar -C "$WORK" -czf "$WORK/$NAME-$VERSION.tar.gz" "$NAME-$VERSION"
 
@@ -49,7 +59,7 @@ if command -v rpmbuild >/dev/null; then
     TOP="$WORK/rpm"; mkdir -p "$TOP"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
     cp "$WORK/$NAME-$VERSION.tar.gz" "$TOP/SOURCES/"
     cp "$ROOT/packaging/fedora/$NAME.spec" "$TOP/SPECS/"
-    rpmbuild --define "_topdir $TOP" -bb "$TOP/SPECS/$NAME.spec" >"$WORK/rpm.log" 2>&1 \
+    rpmbuild --nodeps --define "_topdir $TOP" -bb "$TOP/SPECS/$NAME.spec" >"$WORK/rpm.log" 2>&1 \
         || { tail -30 "$WORK/rpm.log"; exit 1; }
     find "$TOP/RPMS" -name '*.rpm' -exec cp {} "$DIST/" \;
 fi
@@ -62,13 +72,13 @@ if command -v dpkg-deb >/dev/null; then
     cat > "$DEB/DEBIAN/control" <<CONTROL
 Package: $NAME
 Version: $VERSION-$RELEASE
-Architecture: all
+Architecture: amd64
 Maintainer: $MAINT
 Section: sound
 Priority: optional
 Homepage: $URL
-Depends: python3, python3-pyside6.qtwidgets | python3-pyside6, pipewire-bin | pipewire, pulseaudio-utils, curl
-Recommends: python3-evdev
+Depends: python3, python3-pyside6.qtwidgets | python3-pyside6, pulseaudio-utils
+Recommends: pipewire-pulse, curl
 Description: $SUMMARY
  MicWatch lights up in the system tray when an application is actually using
  the microphone. You set a threshold in dBFS, so the icon separates "an app
@@ -79,8 +89,11 @@ Description: $SUMMARY
  .
  The level meter only runs while another application is already recording, so
  MicWatch never opens the microphone on its own.
+ .
+ The tray itself is a 100 KB C program using about 250 KB of RAM; the
+ settings window (Python and Qt) only runs while it is open.
 CONTROL
-    dpkg-deb --root-owner-group --build "$DEB" "$DIST/${NAME}_${VERSION}-${RELEASE}_all.deb" >/dev/null
+    dpkg-deb --root-owner-group --build "$DEB" "$DIST/${NAME}_${VERSION}-${RELEASE}_amd64.deb" >/dev/null
 fi
 
 # ── Arch ────────────────────────────────────────────────────
@@ -96,14 +109,13 @@ url = $URL
 builddate = $(date +%s)
 packager = $MAINT
 size = $SIZE
-arch = any
+arch = x86_64
 license = MIT
 depend = python
 depend = pyside6
-depend = pipewire
 depend = libpulse
-depend = curl
-optdepend = python-evdev: global keyboard shortcuts
+optdepend = pipewire-pulse: the sound server MicWatch talks to
+optdepend = curl: the update button
 PKGINFO
 ( cd "$PKG"
   TAROPTS=(--no-xattrs --no-fflags --uid 0 --gid 0 --uname root --gname root)
@@ -111,7 +123,7 @@ PKGINFO
       --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
       .PKGINFO usr
   LANG=C bsdtar "${TAROPTS[@]}" -cf - .PKGINFO .MTREE usr |
-      zstd -q -c -T0 -18 > "$DIST/$NAME-$VERSION-$RELEASE-any.pkg.tar.zst" )
+      zstd -q -c -T0 -18 > "$DIST/$NAME-$VERSION-$RELEASE-x86_64.pkg.tar.zst" )
 
 # ── AppImage (self-contained: Python + PySide6 + evdev) ─────
 # SKIP_APPIMAGE=1 keeps an already-built one, so iterating on the native
@@ -139,16 +151,18 @@ if [ -d "$CACHE" ] && [ -z "${REBUILD_APPIMAGE_BASE:-}" ]; then
     cp -a "$CACHE" "$APPDIR"
     BASE_URL=cached
 else
-    BASE_URL="$(curl -fsSL "https://api.github.com/repos/niess/python-appimage/releases/tags/python$PYVER" \
+    # GITHUB_TOKEN (optional) avoids the API's 60 requests an hour limit
+    auth=(); [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    BASE_URL="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/niess/python-appimage/releases/tags/python$PYVER" \
         | tr ',' '\n' | grep '"browser_download_url"' | cut -d'"' -f4 \
         | grep manylinux2014_x86_64 | head -1)"
     if [ -n "$BASE_URL" ] && curl -fsSL -o "$WORK/python.AppImage" "$BASE_URL"; then
         chmod +x "$WORK/python.AppImage"
         ( cd "$WORK" && ./python.AppImage --appimage-extract >/dev/null )
 
-        say "  bundling PySide6 and evdev (a ~150 MB download)"
+        say "  bundling PySide6 (a ~150 MB download)"
         "$APPDIR/AppRun" -m pip install --quiet --no-warn-script-location \
-            PySide6-Essentials evdev >"$WORK/pip.log" 2>&1 \
+            PySide6-Essentials >"$WORK/pip.log" 2>&1 \
             || { tail -5 "$WORK/pip.log"; exit 1; }
 
         # Drop what a tray indicator never touches: QML, Qt translations, tooling.
@@ -174,6 +188,13 @@ fi
 if [ -n "$AT" ] && [ -d "$APPDIR" ]; then
     install -d "$SITE/micwatch"
     install -m 0644 "$ROOT"/micwatch/*.py "$SITE/micwatch/"
+    install -Dm 0755 "$ROOT/build/$BIN" "$APPDIR/usr/bin/$BIN"
+    # the daemon looks for micwatch-settings next to itself; AppRun exported APPDIR
+    cat > "$APPDIR/usr/bin/$BIN-settings" <<SETTINGS
+#!/bin/sh
+exec "\$APPDIR/opt/python$PYVER/bin/python$PYVER" -m micwatch "\$@"
+SETTINGS
+    chmod 0755 "$APPDIR/usr/bin/$BIN-settings"
 
     rm -f "$APPDIR"/*.desktop "$APPDIR"/python.png "$APPDIR"/.DirIcon
     rm -rf "$APPDIR/usr/share/applications" "$APPDIR/usr/share/metainfo"
@@ -185,17 +206,18 @@ if [ -n "$AT" ] && [ -d "$APPDIR" ]; then
         "$APPDIR/usr/share/icons/hicolor/256x256/apps/$BIN.png"
     ( cd "$APPDIR" && ln -sf "$BIN.png" .DirIcon )
 
-    # run MicWatch instead of dropping the user in a Python prompt
+    # start the tray daemon instead of dropping the user in a Python prompt
     python3 - "$APPDIR/AppRun" "$PYVER" <<'PY'
 import sys, pathlib
 run, pyver = pathlib.Path(sys.argv[1]), sys.argv[2]
 text = run.read_text()
 old = f'"$APPDIR/opt/python{pyver}/bin/python{pyver}" "$@"'
-new = f'"$APPDIR/opt/python{pyver}/bin/python{pyver}" -m micwatch "$@"'
+new = '"$APPDIR/usr/bin/micwatch" "$@"'
 assert old in text, "python-appimage AppRun changed shape"
 run.write_text(text.replace(old, new))
 PY
 
+    chmod -R a+rX "$APPDIR"   # appimagetool refuses dirs other users cannot read
     ARCH=x86_64 "$AT" --appimage-extract-and-run "$APPDIR" \
         "$DIST/MicWatch-KDE-x86_64.AppImage" >"$WORK/appimage.log" 2>&1 \
         && say "  AppImage built ($(du -h "$DIST/MicWatch-KDE-x86_64.AppImage" | cut -f1), runs with no system PySide6)" \

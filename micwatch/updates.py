@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from . import __version__
 
-REPO = "gabrielmf1998/MicWatch-KDE"
+REPO = "Kxinha/MicWatch-KDE"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
 INSTALL_URL = f"https://raw.githubusercontent.com/{REPO}/main/install-online.sh"

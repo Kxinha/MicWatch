@@ -26,44 +26,62 @@ device, even when nothing is going through it. MicWatch separates the two:
 
 ## Install
 
-One command, any of the distros below:
+| You want | Command |
+|----------|---------|
+| The native package for your distro (Fedora, Debian/Ubuntu, Arch), or the self-contained build where PySide6 is not packaged | `curl -fsSL https://raw.githubusercontent.com/Kxinha/MicWatch-KDE/main/install-online.sh \| sh` |
+| Fedora package by hand | `sudo dnf install ./micwatch-kde-2.0.0-1.x86_64.rpm` |
+| Debian / Ubuntu package by hand | `sudo apt install ./micwatch-kde_2.0.0-1_amd64.deb` |
+| Arch package by hand | `sudo pacman -U ./micwatch-kde-2.0.0-1-x86_64.pkg.tar.zst` |
+| No install at all | `chmod +x MicWatch-KDE-x86_64.AppImage && ./MicWatch-KDE-x86_64.AppImage` |
+| From a clone, into `~/.local` | `git clone https://github.com/Kxinha/MicWatch-KDE.git && cd MicWatch-KDE && ./install.sh && micwatch` |
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/gabrielmf1998/MicWatch-KDE/main/install-online.sh | sh
-```
+Packages are on the [GitHub releases](https://github.com/Kxinha/MicWatch-KDE/releases/latest)
+and the [GitLab releases](https://gitlab.com/kxinha/MicWatch-KDE/-/releases).
 
-Or grab a package from the [latest release](https://github.com/gabrielmf1998/MicWatch-KDE/releases/latest):
-
-```sh
-sudo dnf install ./micwatch-kde-1.4.1-1.fc46.noarch.rpm       # Fedora
-sudo apt install ./micwatch-kde_1.4.1-1_all.deb               # Debian / Ubuntu
-sudo pacman -U ./micwatch-kde-1.4.1-1-any.pkg.tar.zst         # Arch
-chmod +x MicWatch-KDE-x86_64.AppImage && ./MicWatch-KDE-x86_64.AppImage
-```
-
-From a clone, into `~/.local` and without touching the system:
-
-```sh
-git clone https://github.com/gabrielmf1998/MicWatch-KDE.git
-cd MicWatch-KDE && ./install.sh && micwatch
-```
-
-The AppImage is **self-contained** — Python, Qt/PySide6 and evdev travel inside it — so it
-runs on any distro, including the ones that do not package PySide6 at all (Ubuntu 24.04).
-Double-clicking it needs `libfuse2`; without it, run
+The AppImage is **self-contained** (Python and Qt/PySide6 for the settings window travel
+inside it), so it runs on any distro, including the ones that do not package PySide6 at
+all (Ubuntu 24.04). Double-clicking it needs `libfuse2`; without it, run
 `./MicWatch-KDE-x86_64.AppImage --appimage-extract-and-run`, or use the installer above,
 which unpacks it into `~/.local` and needs no FUSE.
 
 ### Requirements
 
-- PipeWire with `pw-cat` and `pactl` (`pipewire-utils`, `pulseaudio-utils`)
-- Python 3.11+ and PySide6 (`sudo dnf install python3-pyside6`)
-- optional, only for the global shortcuts: `python3-evdev` and your user in the `input` group
+- a PulseAudio compatible sound server: PipeWire with `pipewire-pulse` (every KDE distro
+  ships it), or PulseAudio itself
+- `pactl` (`pulseaudio-utils` / `libpulse`) and Python 3.11+ with PySide6, both only for
+  the settings window
+- only for the global shortcuts and push to talk: your user in the `input` group
 
-The native packages pull all of that in. On a distro with no PySide6 package, the
-one-liner installs the self-contained build instead, which carries its own Python and Qt —
-so **every KDE distro is covered**: `.rpm` (Fedora, RHEL), `.deb` (Debian, Ubuntu, Mint),
-`.pkg.tar.zst` (Arch, Manjaro, CachyOS) and the `.AppImage` for everything else.
+The packages are x86_64. On another architecture, `./install.sh` from a clone builds the
+tray against the system C library (`make LIBC=1`).
+
+## Performance
+
+Since 2.0 the tray is a small C program (`src/`, about 100 KB, no libc, no Qt, no Python).
+It sleeps until the sound server, the panel, the keyboard or the config file has something
+to say, so it uses **no CPU at all while nothing records**. The settings window is a
+separate Python/Qt program that only runs while it is open.
+
+Measured on Arch Linux (kernel 7.3, PipeWire 1.6.12) with the default settings, 60 s per state,
+CPU over the whole process tree (1.x spawns `pactl` and `pw-cat`):
+
+| State | 2.0.0 (C) CPU | 1.4.1 (Python) CPU | 2.0.0 RAM (PSS) | 1.4.1 RAM (PSS) |
+|-------|---------------|--------------------|-----------------|-----------------|
+| Nothing records | **0.000 %**, 0 wakeups/s | 0.217 %, 6 wakeups/s | **240 KB** | 44.5 MB |
+| An app records silence | **0.000 %**, 16.7 wakeups/s | 1.150 %, 43 wakeups/s | **248 KB** | 59.7 MB |
+| An app records sound, icon animating | **0.267 %**, 54 wakeups/s | 1.283 %, 83 wakeups/s | **248 KB** | 59.6 MB |
+| Idle again | **0.000 %** | 0.200 % | **248 KB** | 57.5 MB |
+
+| Panel updates per second | 2.0.0 | 1.4.1 |
+|--------------------------|-------|-------|
+| App records silence | **0** | 66.7 |
+| Icon animating at 20 fps | **20** (one per frame) | 40 |
+
+RSS of 2.0.0 is the same as its PSS (248 KB, nothing shared); 1.4.1 was 111 to 135 MB RSS.
+
+Reproduce it with `tests/bench.sh` (any tray command, 1.x included): it runs the tray in
+a private PipeWire and D-Bus with a fake panel that re-reads the icon on every change,
+like Plasma, and measures four states for 60 s each.
 
 ## Screenshots
 
@@ -175,11 +193,9 @@ way KDE records them: click the button and press the keys.
 Nothing is grabbed and nothing is logged: the listener only compares each key press
 against the combinations you configured, and it does not even start until you set one.
 
-Two requirements, both checked in the UI, which tells you exactly what to do if either is
+One requirement, checked in the UI, which tells you exactly what to do if either is
 missing:
 
-- the `python3-evdev` package (a *Recommends* of the native packages, so it usually comes
-  along)
 - your user in the `input` group — `sudo usermod -aG input $USER`, then log back in
   (a reboot is surest: groups are fixed at login, and the systemd user manager that
   starts MicWatch can outlive a plain logout). MicWatch tells you which of the two is
@@ -226,8 +242,8 @@ telemetry. It looks for a new release only when you press the button:
 
 - **Settings → Behaviour → Updates → Check for updates**, or **Check for updates…** in the
   tray menu.
-- If something newer exists, you get the release notes and the tray menu keeps an
-  **Update to vX.Y.Z…** entry for the rest of the session.
+- If something newer exists, the settings window says which version and offers
+  **Update now** and the release page.
 - **Update now** opens a terminal running the installer for your distro, so you can type
   your password and watch it happen. Running from the AppImage, it downloads the new
   AppImage and replaces the one you are running instead.
@@ -241,12 +257,16 @@ reads the list of recording streams.
 
 ## How it works
 
-- `pactl subscribe` + `pactl -f json list source-outputs` tell MicWatch *who* is recording
-  and from which source. Streams reading a sink monitor are loopback, not microphone use.
-- While an app records, MicWatch opens its own `pw-cat` capture — it shows up as
-  `MicWatch Meter` — and measures RMS per 30 ms block, converted to dBFS.
-- Muting uses `pactl set-source-output-mute` on that application's stream, and
-  `pactl set-source-mute` for the device; volume uses `set-source-output-volume`.
+- The tray daemon talks the PulseAudio native protocol to `pipewire-pulse` directly: the
+  server tells it *who* is recording and from which source, as it happens, with no
+  polling. Streams reading a sink monitor are loopback, not microphone use.
+- While an app records, the daemon opens its own 16 kHz mono capture (it shows up as
+  `MicWatch Meter`) and measures RMS per 30 ms block, converted to dBFS.
+- Muting sets the mute flag of that application's stream, or of the device, through the
+  same connection.
+- The icon is drawn by the daemon itself and sent to the panel over D-Bus
+  (StatusNotifierItem) only when its pixels change; the tooltip at most once a second.
+- Global shortcuts and push to talk read `/dev/input/event*` with nothing grabbed.
 
 A quiet room measures around −50 dB and speech lands between −35 and −20 dB, which is why
 the default threshold is −42 dB.
@@ -270,18 +290,24 @@ To avoid two microphone icons, disable Plasma's own:
 ## Layout
 
 ```
-micwatch/config.py      defaults, load/save
-micwatch/audio.py       stream detection, per-app mute/volume (pactl) + meter (pw-cat)
-micwatch/icons.py       every icon painted at runtime with QPainter
-micwatch/tray.py        state machine: idle / open-quiet / in-use
-micwatch/settings.py    settings window with the live dB meter
-micwatch/autostart.py   XDG autostart entry
-micwatch/hotkeys.py     global shortcuts and push-to-talk holds, read from /dev/input
+src/micwatch.c          the tray daemon: state, menu, mutes, push to talk, main loop
+src/pulse.h             PulseAudio native protocol client (streams, mutes, the meter)
+src/dbus.h              D-Bus client (StatusNotifierItem and the dbusmenu)
+src/draw.h              every icon style and animation, painted in software
+src/keys.h              global shortcuts from /dev/input
+src/json.h rt.h         config.json, and the syscalls the daemon uses (no libc)
+micwatch/settings.py    settings window with the live dB meter (micwatch-settings)
+micwatch/daemon_link.py what the window shares with the daemon (config, status, meter)
+micwatch/icons.py       the same icons in QPainter, for the window's previews
+micwatch/audio.py       app list and per-app volume for the window (pactl)
 packaging/              rpm spec, deb/arch/AppImage build script
+tests/                  sandboxed tests and the benchmark
 assets/gen_icons.py     regenerates the application icons
 ```
 
-Build every package into `dist/` with `packaging/build-packages.sh`.
+`make` builds the daemon into `build/micwatch`; `packaging/build-packages.sh` builds every
+package into `dist/`. Tests: `tests/t_link.sh` (daemon and settings window together, in a
+private PipeWire) and `tests/t_render.py` (C icons against the QPainter ones).
 
 ## License
 

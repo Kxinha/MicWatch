@@ -58,8 +58,20 @@ _SPECIAL_NAMES = {
 }
 
 
+# Since 2.0 the C daemon reads the keyboards; the settings window only has to
+# tell a valid combination from an invalid one, which needs no python-evdev.
+_NAMES_WITHOUT_EVDEV = frozenset(
+    [f"KEY_{c}" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"]
+    + [f"KEY_F{n}" for n in range(1, 25)]
+    + list(_SPECIAL_NAMES.values())
+    + [n for names in _MODIFIER_NAMES.values() for n in names]
+)
+
+
 def _code(name: str) -> int | None:
-    return getattr(ecodes, name, None) if ecodes is not None else None
+    if ecodes is not None:
+        return getattr(ecodes, name, None)
+    return 1 if name in _NAMES_WITHOUT_EVDEV else None
 
 
 def _modifier_codes() -> dict[str, frozenset[int]]:
@@ -73,7 +85,7 @@ def _modifier_codes() -> dict[str, frozenset[int]]:
 
 def _trigger_code(key: str) -> int | None:
     """Map one Qt key name to an evdev key code."""
-    if ecodes is None or not key:
+    if not key:
         return None
     if key in _SPECIAL_NAMES:
         return _code(_SPECIAL_NAMES[key])

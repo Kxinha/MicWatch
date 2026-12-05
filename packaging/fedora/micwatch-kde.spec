@@ -1,23 +1,24 @@
 Name:           micwatch-kde
-Version:        1.4.1
+Version:        2.0.0
 Release:        1%{?dist}
 Summary:        Microphone in-use tray indicator with a user-defined threshold
 
 License:        MIT
-URL:            https://github.com/gabrielmf1998/MicWatch-KDE
+URL:            https://github.com/Kxinha/MicWatch-KDE
 Source0:        %{name}-%{version}.tar.gz
 
-BuildArch:      noarch
+# the tray daemon is freestanding x86_64 code (no libc), stripped at link time
+ExclusiveArch:  x86_64
+%global debug_package %{nil}
 
+BuildRequires:  gcc
+BuildRequires:  make
 
 Requires:       python3
 Requires:       python3-pyside6
-Requires:       pipewire-utils
 Requires:       pulseaudio-utils
-Requires:       curl
-
-# only needed for the global keyboard shortcuts
-Recommends:     python3-evdev
+Recommends:     pipewire-pulseaudio
+Recommends:     curl
 
 %description
 MicWatch is a tray indicator that lights up when an application is actually
@@ -29,15 +30,20 @@ application without touching the others, and it can check GitHub for updates
 and upgrade itself in one click, when you press the button.
 
 It never opens the microphone on its own: the level meter runs only while some
-other application is already recording.
+other application is already recording. The tray is a 100 KB C program that
+uses about 250 KB of RAM; the settings window only runs while it is open.
 
 %prep
 %autosetup -n %{name}-%{version}
 
+%build
+make
+
 %install
 install -d %{buildroot}%{_datadir}/%{name}/micwatch
 install -m 0644 micwatch/*.py %{buildroot}%{_datadir}/%{name}/micwatch/
-install -Dm 0755 packaging/micwatch %{buildroot}%{_bindir}/micwatch
+install -Dm 0755 build/micwatch %{buildroot}%{_bindir}/micwatch
+install -Dm 0755 packaging/micwatch-settings %{buildroot}%{_bindir}/micwatch-settings
 install -Dm 0644 packaging/micwatch.desktop \
     %{buildroot}%{_datadir}/applications/micwatch.desktop
 for s in 48 64 128 256 512; do
@@ -46,18 +52,23 @@ for s in 48 64 128 256 512; do
 done
 install -Dm 0644 assets/micwatch.svg \
     %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/micwatch.svg
-install -Dm 0644 LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LICENSE
-install -Dm 0644 README.md %{buildroot}%{_datadir}/doc/%{name}/README.md
 
 %files
 %license LICENSE
 %doc README.md
 %{_bindir}/micwatch
+%{_bindir}/micwatch-settings
 %{_datadir}/%{name}/
 %{_datadir}/applications/micwatch.desktop
 %{_datadir}/icons/hicolor/*/apps/micwatch.*
 
 %changelog
+* Sat Dec 05 2026 Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com> - 2.0.0-1
+- The tray is now a small C program: about 250 KB of RAM instead of 50 MB,
+  no CPU at all while nothing records, no pactl polling, no pw-cat child
+- The settings window is a separate program that only runs while it is open
+- The icon and tooltip are only sent to the panel when they really change
+
 * Fri Sep 18 2026 Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com> - 1.4.1-1
 - Say which of the shortcut requirements is actually missing, instead of always
   telling you to join the 'input' group: being in it already and needing to log

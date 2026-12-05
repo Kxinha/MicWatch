@@ -5,10 +5,10 @@
 # (Ubuntu 24.04, for one) and unknown distros get the self-contained build
 # unpacked into ~/.local, so the one-liner works everywhere.
 #
-#   curl -fsSL https://raw.githubusercontent.com/gabrielmf1998/MicWatch-KDE/main/install-online.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Kxinha/MicWatch-KDE/main/install-online.sh | sh
 set -eu
 
-REPO="gabrielmf1998/MicWatch-KDE"
+REPO="Kxinha/MicWatch-KDE"
 API="https://api.github.com/repos/$REPO/releases/latest"
 
 # everything informational goes to stderr: fetch() returns a path on stdout
@@ -17,6 +17,7 @@ warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 err()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 command -v curl >/dev/null 2>&1 || err "curl is required"
+[ "$(uname -m)" = x86_64 ] || err "the packages are x86_64 only; on $(uname -m) build from source: git clone https://github.com/$REPO && cd MicWatch-KDE && make LIBC=1 && ./install.sh"
 
 fam=""
 [ -r /etc/os-release ] && . /etc/os-release
@@ -68,9 +69,9 @@ portable_install() {
     info "this distro has no PySide6 package — installing the self-contained build"
     case "$fam" in
         deb) $SUDO apt-get update -qq || true
-             $SUDO apt-get install -y pipewire-bin pulseaudio-utils curl || true ;;
-        rpm) $SUDO dnf install -y pipewire-utils pulseaudio-utils curl || true ;;
-        arch) $SUDO pacman -S --needed --noconfirm pipewire libpulse curl || true ;;
+             $SUDO apt-get install -y pulseaudio-utils curl || true ;;
+        rpm) $SUDO dnf install -y pulseaudio-utils curl || true ;;
+        arch) $SUDO pacman -S --needed --noconfirm libpulse curl || true ;;
     esac
 
     pkg="$(fetch .AppImage)"
@@ -106,17 +107,17 @@ LAUNCHER
 native_install() {
     case "$fam" in
         rpm)
-            pkg="$(fetch .noarch.rpm)"
+            pkg="$(fetch .x86_64.rpm)"
             info "installing with dnf"
             $SUDO dnf install -y "$pkg" ;;
         deb)
-            pkg="$(fetch _all.deb)"
+            pkg="$(fetch _amd64.deb)"
             info "installing with apt"
             $SUDO apt-get update -qq || true
             $SUDO apt-get install -y "$pkg" \
                 || { $SUDO dpkg -i "$pkg"; $SUDO apt-get -f install -y; } ;;
         arch)
-            pkg="$(fetch .pkg.tar.zst)"
+            pkg="$(fetch x86_64.pkg.tar.zst)"
             info "installing with pacman"
             $SUDO pacman -U --noconfirm "$pkg" ;;
     esac

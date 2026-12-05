@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -15,14 +15,19 @@ LAUNCHER = Path.home() / ".local" / "bin" / "micwatch"
 
 
 def exec_command() -> str:
-    """How to relaunch this exact installation."""
-    if LAUNCHER.is_file() and os.access(LAUNCHER, os.X_OK):
-        return str(LAUNCHER)
-    root = Path(__file__).resolve().parent.parent
-    return "env %s %s -m micwatch" % (
-        shlex.quote(f"PYTHONPATH={root}"),
-        shlex.quote(sys.executable),
-    )
+    """How to start the tray daemon of this same installation, as the daemon
+    itself writes it (src/micwatch.c exec_line)."""
+    appimage = os.environ.get("APPIMAGE", "")
+    if appimage.startswith("/"):
+        cmd = appimage
+    else:
+        here = Path(sys.argv[0]).resolve().parent / "micwatch"
+        cmd = str(here) if here.is_file() and os.access(here, os.X_OK) else (shutil.which("micwatch") or "micwatch")
+        if LAUNCHER.is_file() and os.access(LAUNCHER, os.X_OK) and not cmd.startswith("/usr/"):
+            cmd = str(LAUNCHER)
+    if any(c in cmd for c in " \"'\\$`"):
+        cmd = '"' + "".join("\\" + c if c in '"`$\\' else c for c in cmd) + '"'
+    return cmd
 
 
 def is_enabled() -> bool:
