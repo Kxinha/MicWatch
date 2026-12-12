@@ -10,7 +10,8 @@
  *
  * One connection does everything MicWatch needs: the subscription that says
  * when something changed, the lists of sources and recording streams, the
- * mutes, and the small record stream of the level meter.
+ * mutes, the small record stream of the level meter, and the shortcut sounds,
+ * which live in the server's sample cache so playing one is a single command.
  */
 #ifndef MW_PULSE_H
 #define MW_PULSE_H
@@ -27,6 +28,9 @@
 #define PA_CMD_DELETE_RECORD_STREAM 6
 #define PA_CMD_AUTH 8
 #define PA_CMD_SET_CLIENT_NAME 9
+#define PA_CMD_CREATE_UPLOAD_STREAM 15
+#define PA_CMD_FINISH_UPLOAD_STREAM 17
+#define PA_CMD_PLAY_SAMPLE 18
 #define PA_CMD_GET_SERVER_INFO 20
 #define PA_CMD_GET_SOURCE_INFO_LIST 24
 #define PA_CMD_GET_SOURCE_OUTPUT_INFO_LIST 32
@@ -312,7 +316,7 @@ static int pa_parse_server(struct pa_r *r, char *def_source, unsigned cap)
 enum { PA_DOWN, PA_AUTHING, PA_NAMING, PA_SUBSCRIBING, PA_READY };
 
 /* what a reply is for */
-enum { PQ_AUTH = 1, PQ_NAME, PQ_SUB, PQ_SERVER, PQ_SOURCES, PQ_OUTPUTS, PQ_RECORD };
+enum { PQ_AUTH = 1, PQ_NAME, PQ_SUB, PQ_SERVER, PQ_SOURCES, PQ_OUTPUTS, PQ_RECORD, PQ_UPLOAD };
 
 struct pa_conn;
 struct pa_handlers {
@@ -476,6 +480,63 @@ static int pa_parse_record(struct pa_r *r, unsigned *channel, unsigned *index)
     *channel = pr_u32(r);
     *index = pr_u32(r);
     return r->err ? -1 : 0;
+}
+
+/* ------------------------------------------------------ the sample cache */
+/* a sound for the cache, s16le mono: the reply carries the channel the bytes
+ * go to, then pa_upload_send and pa_upload_finish store it under `name` */
+static int pa_upload_begin(struct pa_conn *c, const char *name, unsigned rate, unsigned bytes, unsigned arg)
+{
+    unsigned tag;
+    struct pa_w w = pa_begin(c, PA_CMD_CREATE_UPLOAD_STREAM, &tag);
+    pt_str(&w, name);
+    pw_byte(&w, 'a'), pw_byte(&w, 3 /* S16LE */), pw_byte(&w, 1), pw_be32(&w, rate);
+    pw_byte(&w, 'm'), pw_byte(&w, 1), pw_byte(&w, 0 /* mono */);
+    pt_u32(&w, bytes);
+    pw_byte(&w, 'P');
+    pt_prop(&w, "media.name", name); /* pipewire-pulse names the sample after these */
+    pt_prop(&w, "event.id", name);
+    pt_prop(&w, "application.name", "MicWatch");
+    pt_prop(&w, "application.icon_name", "audio-input-microphone");
+    pt_str(&w, 0);
+    return pa_end(c, &w, tag, PQ_UPLOAD, arg);
+}
+/* the bytes, as memblock packets on the upload channel */
+static int pa_upload_send(struct pa_conn *c, unsigned channel, const unsigned char *p, unsigned n)
+{
+    unsigned char d[20];
+    while (n) {
+        unsigned k = n > 4096 ? 4096 : n;
+        pa_be32(d, k);
+        pa_be32(d + 4, channel);
+        memset(d + 8, 0, 12);
+        if (c->fd < 0 || pa_queue(c, d, 20) < 0 || pa_queue(c, p, k) < 0) return -1;
+        p += k, n -= k;
+    }
+    return 0;
+}
+static int pa_upload_finish(struct pa_conn *c, unsigned channel)
+{
+    unsigned tag;
+    struct pa_w w = pa_begin(c, PA_CMD_FINISH_UPLOAD_STREAM, &tag);
+    pt_u32(&w, channel);
+    return pa_end(c, &w, tag, 0, 0);
+}
+/* plays a cached sound on the default output; volume 0x10000 = as stored */
+static int pa_play_sample(struct pa_conn *c, const char *name, unsigned volume)
+{
+    unsigned tag;
+    struct pa_w w = pa_begin(c, PA_CMD_PLAY_SAMPLE, &tag);
+    pt_u32(&w, PA_INVALID);
+    pt_str(&w, 0);
+    pt_u32(&w, volume);
+    pt_str(&w, name);
+    pw_byte(&w, 'P');
+    pt_prop(&w, "media.name", "MicWatch shortcut sound");
+    pt_prop(&w, "application.name", "MicWatch");
+    pt_prop(&w, "application.icon_name", "audio-input-microphone");
+    pt_str(&w, 0);
+    return pa_end(c, &w, tag, 0, 0);
 }
 
 static void pa_socket_path(char *out, unsigned cap)

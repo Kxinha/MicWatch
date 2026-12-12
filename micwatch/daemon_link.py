@@ -240,6 +240,21 @@ class DaemonLink(QObject):
     def apply_config(self) -> None:
         pass
 
+    def play_sound(self, name: str) -> bool:
+        """Asks the daemon to play one of its shortcut sounds now (the Test
+        button): mute, unmute, ptt-on or ptt-off. False when no daemon runs."""
+        if not self.daemon_pid():
+            return False
+        folder = run_dir()
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = folder / "sound.tmp"
+            tmp.write_text(name + "\n", encoding="utf-8")
+            tmp.replace(folder / "sound")
+        except OSError:
+            return False
+        return True
+
     def release_ptt_devices(self) -> None:
         pass  # the daemon hands back a device as soon as it stops being a target
 

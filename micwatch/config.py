@@ -50,6 +50,8 @@ DEFAULTS: dict = {
     "shortcut_mute_all": "",      # toggle every recording app at once
     "shortcut_mute_device": "",   # toggle the input device itself
     "shortcut_feedback": True,    # a tray notification when a shortcut fires
+    "shortcut_sound": True,       # a short tone: notes going down = muted, up = open
+    "sound_volume": 70,           # 0..100, a curve like the desktop volume sliders
 
     # --- push to talk: the microphone stays muted until you hold the key ---
     "ptt_enabled": False,
@@ -58,6 +60,7 @@ DEFAULTS: dict = {
     "ptt_mode": "talk",           # "talk" = open while held, "mute" = muted while held
     "ptt_release_ms": 250,        # keep the mic open this long after you let go
     "ptt_feedback": False,        # a notification on every press would be noisy
+    "ptt_sound": True,            # a soft blip when the mic opens and closes
 
     "poll_ms": 1500,              # safety-net poll on top of pactl events
 }

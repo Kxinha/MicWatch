@@ -151,6 +151,8 @@ when you let go:
   you hold the key.
 - **Stay open after release** — keeps the mic open for a moment after you let go, so the
   end of a word is not clipped. 250 ms by default; set it to 0 to cut instantly.
+- **Play a sound** — a soft blip when the mic opens (higher) and when it closes (lower).
+  On by default; the volume is the one under *Apps & shortcuts*.
 
 The key is read straight from `/dev/input`, so it fires in a fullscreen game, over a
 video, on Wayland and on X11 — whatever has focus, and whichever keyboard you press it
@@ -182,6 +184,12 @@ idle app is remembered, so it applies the moment that app opens the microphone a
 Two more shortcuts cover everything at once: *mute every recording app* and *mute the
 input device*.
 
+Every shortcut plays a short sound, so you know what happened without looking: two notes
+going **down** when it mutes, going **up** when the mic opens again. Turn it off or set
+its volume under the shortcuts, and press **Test** to hear it. The sounds are kept in the
+sound server's sample cache, so playing one costs a single message and no extra process,
+and they still play when KDE's notification sounds are muted.
+
 ### How the shortcuts work
 
 A Qt shortcut only fires while the window has focus, which is useless mid-call, so
@@ -207,6 +215,8 @@ missing:
   push-to-mute mode and an adjustable release delay.
 - **Per-application mute** from the tray menu, remembered across restarts of the app.
 - **Global shortcut per application** (`Shift+B`, `Ctrl+Alt+M`, …) that works in fullscreen.
+- **Shortcut sounds** — notes going down on mute, up on unmute, a blip for push to talk,
+  with their own volume and a Test button.
 - **List of every app that has used the mic**, browsers included, with mute and shortcut
   for each — even while they are idle.
 - **Per-application capture volume** (0–150%) from the Detection tab.

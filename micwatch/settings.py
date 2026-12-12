@@ -736,6 +736,16 @@ class SettingsWindow(QWidget):
         self.feedback.toggled.connect(lambda v: self._set("shortcut_feedback", bool(v)))
         box_layout.addWidget(self.feedback)
 
+        self.sound = QCheckBox("Play a sound when a shortcut mutes or unmutes")
+        self.sound.setToolTip(
+            "Two short notes: going down when the microphone gets muted, going up "
+            "when it opens again. They play even with KDE's notification sounds off."
+        )
+        self.sound.setChecked(bool(self.config["shortcut_sound"]))
+        self.sound.toggled.connect(lambda v: self._set("shortcut_sound", bool(v)))
+        box_layout.addWidget(self.sound)
+        box_layout.addLayout(self._sound_volume_row())
+
         self.hotkey_note = QLabel("")
         self.hotkey_note.setWordWrap(True)
         self.hotkey_note.setStyleSheet("color: #8b949e;")
@@ -750,6 +760,42 @@ class SettingsWindow(QWidget):
         ok, message = self.tray.hotkey_status
         self.show_hotkey_status(ok, message)
         return page
+
+    def _sound_volume_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Sound volume"))
+        self.sound_volume = QSlider(Qt.Horizontal)
+        self.sound_volume.setRange(0, 100)
+        self.sound_volume.setSingleStep(5)
+        self.sound_volume.setPageStep(10)
+        self.sound_volume.setValue(int(self.config["sound_volume"]))
+        self.sound_volume_label = QLabel()
+        self.sound_volume_label.setMinimumWidth(QLabel("100 %").sizeHint().width())
+        self.sound_volume_label.setText("%d %%" % self.sound_volume.value())
+        self.sound_volume.valueChanged.connect(self._sound_volume_moved)
+        self.sound_volume.sliderReleased.connect(
+            lambda: self._set("sound_volume", int(self.sound_volume.value()))
+        )
+        row.addWidget(self.sound_volume, 1)
+        row.addWidget(self.sound_volume_label)
+        self.sound_test = QPushButton("Test")
+        self.sound_test.setToolTip("Plays the mute and unmute sounds, one per click")
+        self.sound_test.clicked.connect(self._test_sound)
+        row.addWidget(self.sound_test)
+        self._next_test = "mute"
+        return row
+
+    def _sound_volume_moved(self, value: int) -> None:
+        self.sound_volume_label.setText("%d %%" % value)
+        if not self.sound_volume.isSliderDown():   # keys and wheel: save at once
+            self._set("sound_volume", int(value))
+
+    def _test_sound(self) -> None:
+        name = self._next_test
+        self._next_test = "unmute" if name == "mute" else "mute"
+        if not self.tray.play_sound(name):
+            self.sound_test.setText("Tray not running")
+            QTimer.singleShot(1800, lambda: self.sound_test.setText("Test"))
 
     def _refresh_now(self) -> None:
         """Ask PipeWire again instead of waiting for the next tick."""
@@ -847,6 +893,15 @@ class SettingsWindow(QWidget):
         self.ptt_feedback.setChecked(bool(self.config["ptt_feedback"]))
         self.ptt_feedback.toggled.connect(lambda v: self._set("ptt_feedback", bool(v)))
         box_layout.addWidget(self.ptt_feedback)
+
+        self.ptt_sound = QCheckBox("Play a sound each time the microphone opens or closes")
+        self.ptt_sound.setToolTip(
+            "A soft blip, higher when you start talking, lower when the microphone "
+            "closes. The volume is the one on the Applications tab."
+        )
+        self.ptt_sound.setChecked(bool(self.config["ptt_sound"]))
+        self.ptt_sound.toggled.connect(lambda v: self._set("ptt_sound", bool(v)))
+        box_layout.addWidget(self.ptt_sound)
 
         # live, so you can press the key and watch it work from this window
         self.ptt_state = QLabel("")

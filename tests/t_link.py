@@ -92,6 +92,18 @@ link.set_ptt_enabled(True)
 ok(disk().get("ptt_enabled") is True, "ptt_enabled saved")
 link.set_ptt_enabled(False)
 
+# the Test button: the window drops a sound name, the daemon plays it and removes the file
+ok(link.play_sound("unmute"), "Test button handed the sound to the daemon")
+ok(spin(3, lambda: not (run / "sound").exists()), "daemon took the sound file")
+samples = subprocess.run(["pactl", "list", "short", "samples"], capture_output=True, text=True).stdout
+ok("micwatch-unmute" in samples, "the unmute tone went into the sample cache")
+win.sound_volume.setValue(35)
+ok(spin(2, lambda: disk().get("sound_volume") == 35), "volume slider saved 35")
+win.sound.setChecked(False)
+ok(spin(2, lambda: disk().get("shortcut_sound") is False), "sound checkbox saved")
+win.ptt_sound.setChecked(False)
+ok(spin(2, lambda: disk().get("ptt_sound") is False), "push to talk sound checkbox saved")
+
 win.close()
 link.shutdown()
 ok(spin(3, lambda: not (run / "level").exists()), "closing the window stops the daemon's level file")

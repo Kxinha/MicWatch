@@ -117,6 +117,7 @@ static double to_db(double level)
 /* ================================================================ files */
 static char p_cfgdir[400], p_cfg[420], p_cfgtmp[430], p_autodir[400], p_auto[430];
 static char p_rundir[400], p_status[420], p_statustmp[430], p_level[420], p_preview[420], p_lock[420];
+static char p_sound[420];
 static char self_exe[512], settings_exe[512];
 
 static void path_join(char *out, rt_size cap, const char *a, const char *b)
@@ -229,6 +230,7 @@ static struct jv *c_obj(const char *k)
 static struct {
     int style, anim, fps, shade, hide_idle, show_standby, tip_level, thr_on, ignore_corked;
     int include_virtual, remember_mutes, feedback, ptt_enabled, ptt_feedback, ptt_talk_mode;
+    int snd_on, ptt_snd, snd_vol;
     double size, speed, thr_db, hold, smoothing;
     long ptt_release_ms;
     struct col idle, standby, active, muted;
@@ -267,6 +269,10 @@ static void conf_apply(void)
     C.feedback = c_bool("shortcut_feedback", 1);
     C.ptt_enabled = c_bool("ptt_enabled", 0);
     C.ptt_feedback = c_bool("ptt_feedback", 0);
+    C.snd_on = c_bool("shortcut_sound", 1);
+    C.ptt_snd = c_bool("ptt_sound", 1);
+    long vol = c_int("sound_volume", 70);
+    C.snd_vol = vol < 0 ? 0 : vol > 100 ? 100 : (int)vol;
     C.ptt_talk_mode = !rt_streq(c_str("ptt_mode", "talk"), "mute");
     long rel = c_int("ptt_release_ms", 250);
     C.ptt_release_ms = rel < 0 ? 0 : rel;
@@ -904,13 +910,126 @@ static void apply_ptt(void)
     }
     status_write();
 }
+/* ---------------------------------------------------------- sounds */
+/* A shortcut or push to talk gives a short tone: two notes going down when
+ * the mic gets muted, up when it opens, one soft blip for push to talk. The
+ * tones are made here once and kept in the sound server's sample cache, so
+ * playing one later is a single small command and no process is started.
+ * The volume is baked into the samples (pipewire-pulse ignores the volume of
+ * PLAY_SAMPLE); a new volume uploads them again on the next play. They play
+ * without the "event" role, so KDE's muted notification sounds leave them be. */
+enum { SND_MUTE, SND_UNMUTE, SND_PTT_ON, SND_PTT_OFF, SND_N };
+static const char *const snd_names[SND_N] = {"micwatch-mute", "micwatch-unmute", "micwatch-ptt-on",
+                                             "micwatch-ptt-off"};
+static const char *const snd_words[SND_N] = {"mute", "unmute", "ptt-on", "ptt-off"};
+#define SND_RATE 24000
+#define SND_MAX (SND_RATE / 4)
+static const struct { double hz[2], ms[2]; int notes; } snd_shape[SND_N] = {
+    {{784, 523}, {70, 110}, 2}, /* G5 then C5 */
+    {{523, 784}, {70, 110}, 2}, /* C5 then G5 */
+    {{988, 0}, {55, 0}, 1},     /* B5 */
+    {{659, 0}, {55, 0}, 1},     /* E5 */
+};
+static unsigned char snd_pcm[SND_MAX * 2];
+static int snd_state[SND_N]; /* 0 not on the server, 1 being uploaded, 2 there */
+static int snd_queued[SND_N], snd_vol_up = -1, snd_broken;
+
+/* renders one sound at volume `vol` (0 to 100, a cubic curve like the volume
+ * sliders) into snd_pcm; returns its size in bytes */
+static unsigned snd_render(int which, int vol)
+{
+    double v = vol / 100.0, amp = 0.8 * 32767.0 * v * v * v;
+    unsigned n = 0;
+    for (int k = 0; k < snd_shape[which].notes; k++) {
+        unsigned len = (unsigned)(snd_shape[which].ms[k] * SND_RATE / 1000.0);
+        double w = 2.0 * 3.14159265358979 * snd_shape[which].hz[k] / SND_RATE;
+        double env = 1.0, decay = 1.0 - 3.2 / len; /* about -28 dB by the end */
+        unsigned attack = SND_RATE / 250, fade = SND_RATE / 500;
+        for (unsigned i = 0; i < len && n < SND_MAX; i++, n++) {
+            double g = env;
+            if (i < attack) g *= (double)i / attack;
+            if (len - i < fade) g *= (double)(len - i) / fade;
+            double x = mw_sin(w * i) + 0.18 * mw_sin(2.0 * w * i) + 0.06 * mw_sin(3.0 * w * i);
+            long s = (long)(amp * g * x / 1.24);
+            s = s > 32767 ? 32767 : s < -32767 ? -32767 : s;
+            snd_pcm[2 * n] = (unsigned char)(s & 0xff);
+            snd_pcm[2 * n + 1] = (unsigned char)((unsigned long)s >> 8 & 0xff);
+            env *= decay;
+        }
+    }
+    return n * 2;
+}
+static void snd_play(int which)
+{
+    if (which < 0 || which >= SND_N || pc.state != PA_READY || snd_broken || C.snd_vol <= 0) return;
+    if (snd_vol_up != C.snd_vol) { /* what the server holds has the old volume */
+        for (int i = 0; i < SND_N; i++)
+            if (snd_state[i] == 2) snd_state[i] = 0;
+        snd_vol_up = C.snd_vol;
+    }
+    if (snd_state[which] == 2) {
+        pa_play_sample(&pc, snd_names[which], 0x10000);
+        return;
+    }
+    snd_queued[which] = 1;
+    if (snd_state[which] == 0) {
+        unsigned bytes = snd_render(which, snd_vol_up);
+        if (pa_upload_begin(&pc, snd_names[which], SND_RATE, bytes, (unsigned)which) == 0) snd_state[which] = 1;
+        else snd_queued[which] = 0;
+    }
+}
+/* the server gave the upload channel: send the tone and play it if waited for */
+static void snd_uploading(unsigned which, struct pa_r *r)
+{
+    if (which >= SND_N) return;
+    unsigned ch = r ? pr_u32(r) : PA_INVALID;
+    if (!r || r->err || ch == PA_INVALID) { /* no sample cache on this server */
+        snd_broken = !r;
+        snd_state[which] = snd_queued[which] = 0;
+        return;
+    }
+    unsigned bytes = snd_render((int)which, snd_vol_up);
+    if (pa_upload_send(&pc, ch, snd_pcm, bytes) < 0 || pa_upload_finish(&pc, ch) < 0) {
+        snd_state[which] = snd_queued[which] = 0;
+        return;
+    }
+    snd_state[which] = 2;
+    if (snd_queued[which]) {
+        snd_queued[which] = 0;
+        pa_play_sample(&pc, snd_names[which], 0x10000);
+    }
+}
+static void snd_reset(void)
+{
+    for (int i = 0; i < SND_N; i++) snd_state[i] = snd_queued[i] = 0;
+    snd_broken = 0;
+}
+/* the settings window's Test button: it writes a sound name into
+ * $XDG_RUNTIME_DIR/micwatch/sound */
+static void snd_file_check(void)
+{
+    char buf[32];
+    int n = k_read_file(p_sound, buf, sizeof buf);
+    if (n < 0) return;
+    rt_unlink(p_sound);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ' || buf[n - 1] == '\r')) n--;
+    buf[n] = 0;
+    for (int i = 0; i < SND_N; i++)
+        if (rt_streq(buf, snd_words[i])) snd_play(i);
+}
+
 static void hotkey_feedback(const char *text)
 {
     if (C.feedback) notify(text);
 }
 static void ptt_notify(void)
 {
+    if (C.ptt_snd) snd_play(ptt_talking() ? SND_PTT_ON : SND_PTT_OFF);
     if (C.ptt_feedback) hotkey_feedback(ptt_talking() ? "Microphone open" : "Microphone muted");
+}
+static void shortcut_sound(int mute)
+{
+    if (C.snd_on) snd_play(mute ? SND_MUTE : SND_UNMUTE);
 }
 static void ptt_close(void)
 {
@@ -1103,6 +1222,7 @@ static void on_shortcut(struct bind *b)
     if (b->kind == B_APP) {
         int mute = !app_is_muted(b->app);
         set_app_mute(b->app, mute);
+        shortcut_sound(mute);
         sb_add(&s, b->app), sb_add(&s, mute ? " muted" : " unmuted");
         hotkey_feedback(text);
     } else if (b->kind == B_ALL) {
@@ -1123,12 +1243,14 @@ static void on_shortcut(struct bind *b)
         for (int i = 0; i < n; i++)
             if (!app_is_muted(names[i])) mute = 1;
         for (int i = 0; i < n; i++) set_app_mute(names[i], mute);
+        shortcut_sound(mute);
         sb_add(&s, mute ? "Muted: " : "Unmuted: ");
         for (int i = 0; i < n; i++) sb_add(&s, i ? ", " : ""), sb_add(&s, names[i]);
         hotkey_feedback(text);
     } else {
         int mute = !mic_muted();
         set_mic_mute(mute);
+        shortcut_sound(mute);
         hotkey_feedback(mute ? "Microphone muted" : "Microphone unmuted");
     }
 }
@@ -2176,6 +2298,8 @@ static void on_pa_reply(struct pa_conn *c, unsigned what, unsigned arg, struct p
             return;
         }
         meter_chan = ch, meter_index = ix;
+    } else if (what == PQ_UPLOAD) {
+        snd_uploading(arg, r);
     }
 }
 static void on_pa_event(struct pa_conn *c, unsigned facility, unsigned type, unsigned index)
@@ -2206,6 +2330,7 @@ static void pa_lost(void)
     meter_chan = meter_index = PA_INVALID;
     meter_pending = meter_running = 0;
     refresh_inflight = refresh_again = 0;
+    snd_reset();
     nsrc = nraw = nall = ncnt = 0;
     level = 0;
     t_reconnect = now_ms() + reconnect_ms;
@@ -2285,18 +2410,20 @@ static void inotify_read(void)
         rt_ssize n = rt_read(ino_fd, buf, sizeof buf);
         if (n == -RT_EINTR) continue;
         if (n <= 0) return;
-        int cfg = 0, prev_ev = 0;
+        int cfg = 0, prev_ev = 0, snd_ev = 0;
         for (rt_ssize off = 0; off + 16 <= n;) {
             int wd = *(int *)(buf + off);
             unsigned len = *(unsigned *)(buf + off + 12);
             const char *name = len ? buf + off + 16 : "";
             if (wd == wd_cfg && rt_streq(name, "config.json")) cfg = 1;
             else if (wd == wd_run && rt_streq(name, "preview")) prev_ev = 1;
+            else if (wd == wd_run && rt_streq(name, "sound")) snd_ev = 1;
             else if (wd == wd_input && rt_startswith(name, "event")) t_rescan = now_ms() + 400;
             off += 16 + len;
         }
         if (cfg && cfg_load(0)) conf_changed();
         if (prev_ev) preview_check();
+        if (snd_ev) snd_file_check();
     }
 }
 
@@ -2328,6 +2455,7 @@ static void init_paths(void)
     path_join(p_statustmp, sizeof p_statustmp, p_rundir, "/status.tmp");
     path_join(p_level, sizeof p_level, p_rundir, "/level");
     path_join(p_preview, sizeof p_preview, p_rundir, "/preview");
+    path_join(p_sound, sizeof p_sound, p_rundir, "/sound");
     rt_ssize n = rt_readlink("/proc/self/exe", self_exe, sizeof self_exe - 1);
     self_exe[n > 0 ? n : 0] = 0;
     if (n <= 0) path_join(self_exe, sizeof self_exe, "micwatch", "");
